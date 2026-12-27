@@ -1,0 +1,49 @@
+{
+  "id": "./",
+  "name": "1GAME · 스타 머지",
+  "short_name": "1GAME",
+  "description": "같은 우주 행성을 합쳐 태양 킹을 만드는 중독성 물리 퍼즐 게임! 오프라인 플레이와 간편 앱 설치를 지원합니다.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#070b1a",
+  "theme_color": "#0d1333",
+  "lang": "ko",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "클래식 모드 시작",
+      "short_name": "클래식",
+      "url": "./?mode=classic",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "90초 러시 모드 시작",
+      "short_name": "90초 러시",
+      "url": "./?mode=rush",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

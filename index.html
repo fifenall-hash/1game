@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1333">
+  <meta name="description" content="1GAME 스타 머지 — 같은 우주 행성을 합쳐 태양 킹을 만드는 중독성 물리 퍼즐 게임! 간편 앱 설치 및 오프라인 플레이 지원.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="1GAME">
+  <meta name="mobile-web-app-capable" content="yes">
+
+  <title>1GAME · 스타 머지</title>
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/x-icon" href="./icon.ico">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="bg-nebula" aria-hidden="true"></div>
+  <canvas id="starfield" class="bg-stars" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <img src="./icon-192.png" alt="1GAME 앱 아이콘" class="brand-icon" width="38" height="38">
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>스타 머지</h1>
+            <span class="brand-badge">1GAME</span>
+          </div>
+          <p class="brand-sub">우주 행성 합체 퍼즐</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button id="installBtn" class="btn-install" type="button" aria-label="앱 설치하기">
+          <span class="install-dot" aria-hidden="true"></span>
+          <span class="install-icon" aria-hidden="true">📲</span>
+          <span id="installBtnText">앱 설치</span>
+        </button>
+        <button id="soundBtn" class="icon-btn" type="button" aria-label="효과음 켜기 또는 끄기" title="효과음">
+          🔊
+        </button>
+        <button id="helpBtn" class="icon-btn" type="button" aria-label="게임 방법 보기" title="게임 방법">
+          ❔
+        </button>
+      </div>
+    </header>
+
+    <!-- Smart Install Banner (shown when installable or first visit on mobile, dismissible) -->
+    <section id="installBanner" class="install-banner hidden" aria-label="간편 앱 설치 배너">
+      <img src="./icon-192.png" alt="" class="banner-icon" width="36" height="36">
+      <div class="banner-copy">
+        <strong>1GAME 앱으로 바로 실행!</strong>
+        <span id="installBannerSub">홈 화면에 설치하면 전체화면·오프라인으로 더 쾌적해요.</span>
+      </div>
+      <div class="banner-actions">
+        <button id="bannerInstallBtn" class="btn-primary-sm" type="button">설치</button>
+        <button id="bannerDismissBtn" class="btn-ghost-sm" type="button" aria-label="배너 닫기">✕</button>
+      </div>
+    </section>
+
+    <!-- HUD: Mode + Score + Next -->
+    <section class="hud-row" aria-label="게임 정보">
+      <div class="score-panel">
+        <div class="score-box">
+          <span class="hud-label">SCORE</span>
+          <strong id="scoreValue" class="hud-value">0</strong>
+        </div>
+        <div class="score-divider" aria-hidden="true"></div>
+        <div class="score-box">
+          <span class="hud-label">BEST</span>
+          <strong id="bestValue" class="hud-value best">0</strong>
+        </div>
+        <div id="timerBox" class="score-box timer-box hidden">
+          <span class="hud-label">TIME</span>
+          <strong id="timerValue" class="hud-value timer">90</strong>
+        </div>
+      </div>
+
+      <div class="mode-and-next">
+        <div class="mode-switch" role="tablist" aria-label="게임 모드 선택">
+          <button id="modeClassicBtn" class="mode-pill active" role="tab" aria-selected="true" type="button">클래식</button>
+          <button id="modeRushBtn" class="mode-pill" role="tab" aria-selected="false" type="button">90초 러시</button>
+        </div>
+
+        <div class="next-box" title="다음에 나올 행성">
+          <span class="hud-label">NEXT</span>
+          <canvas id="nextCanvas" width="46" height="46" aria-label="다음 행성 미리보기"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Game Stage -->
+    <main class="stage-area">
+      <div id="boardFrame" class="board-frame">
+        <canvas id="gameCanvas" aria-label="스타 머지 게임 보드"></canvas>
+
+        <!-- Combo / Bomb Mode Overlay HUD -->
+        <div id="comboBadge" class="combo-badge hidden" aria-live="polite">
+          <span id="comboText">2x COMBO!</span>
+        </div>
+
+        <div id="bombBanner" class="bomb-banner hidden" aria-live="polite">
+          💣 터뜨릴 행성을 클릭하거나 탭하세요!
+          <button id="cancelBombBtn" type="button">취소</button>
+        </div>
+
+        <div id="dangerBanner" class="danger-banner hidden" aria-live="assertive">
+          ⚠️ 위험선 초과!
+        </div>
+
+        <!-- Discovery Toast -->
+        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+        <!-- Pause Overlay -->
+        <div id="pauseOverlay" class="stage-overlay hidden">
+          <div class="overlay-card">
+            <h2>일시정지</h2>
+            <p class="overlay-sub">잠시 숨 고르기 중...</p>
+            <div class="overlay-btns">
+              <button id="resumeBtn" class="btn-primary" type="button">계속하기</button>
+              <button id="pauseRestartBtn" class="btn-secondary" type="button">다시 시작</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Game Over Overlay -->
+        <div id="gameOverOverlay" class="stage-overlay hidden">
+          <div class="overlay-card gameover-card">
+            <div id="gameOverEmoji" class="gameover-emoji">🌟</div>
+            <h2 id="gameOverTitle">게임 오버</h2>
+            <p id="newBestTag" class="new-best-tag hidden">🏆 최고 기록 갱신!</p>
+
+            <div class="final-stats">
+              <div class="stat-item">
+                <span>최종 점수</span>
+                <strong id="finalScore">0</strong>
+              </div>
+              <div class="stat-item">
+                <span>최대 콤보</span>
+                <strong id="finalCombo">0x</strong>
+              </div>
+              <div class="stat-item">
+                <span>최고 행성</span>
+                <strong id="finalTier">별가루</strong>
+              </div>
+            </div>
+
+            <div class="overlay-btns">
+              <button id="retryBtn" class="btn-primary" type="button">🚀 다시 도전</button>
+              <button id="switchModeBtn" class="btn-secondary" type="button">90초 러시 해보기</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Action / Skill Dock -->
+    <section class="skill-dock" aria-label="스킬 및 조작 버튼">
+      <button id="swapBtn" class="skill-btn" type="button" title="현재 행성과 다음 행성 교체 (단축키 S)">
+        <span class="skill-emoji">🔄</span>
+        <span class="skill-name">교체</span>
+        <span id="swapCount" class="skill-count">3</span>
+      </button>
+
+      <button id="shakeBtn" class="skill-btn" type="button" title="우주 상자 흔들기 (단축키 X)">
+        <span class="skill-emoji">📳</span>
+        <span class="skill-name">흔들기</span>
+        <span id="shakeCount" class="skill-count">2</span>
+      </button>
+
+      <button id="bombBtn" class="skill-btn" type="button" title="원하는 행성 하나 제거 (단축키 B)">
+        <span class="skill-emoji">💣</span>
+        <span class="skill-name">폭탄</span>
+        <span id="bombCount" class="skill-count">1</span>
+      </button>
+
+      <button id="pauseBtn" class="skill-btn util-btn" type="button" title="일시정지 (단축키 P)">
+        <span class="skill-emoji">⏸️</span>
+        <span class="skill-name">정지</span>
+      </button>
+
+      <button id="restartBtn" class="skill-btn util-btn" type="button" title="새 게임 시작 (단축키 R)">
+        <span class="skill-emoji">🔁</span>
+        <span class="skill-name">새게임</span>
+      </button>
+    </section>
+
+    <!-- Evolution Strip -->
+    <footer class="evo-bar" aria-label="행성 진화 순서">
+      <div class="evo-header">
+        <span>진화 도감</span>
+        <span id="evoProgress" class="evo-progress">1 / 11 발견</span>
+      </div>
+      <div id="evoTrack" class="evo-track"></div>
+    </footer>
+  </div>
+
+  <!-- Help Modal -->
+  <div id="helpModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="helpModalTitle">✨ 스타 머지 플레이 방법</h2>
+        <button class="modal-close" data-close="helpModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul class="guide-list">
+          <li><strong>드래그 &amp; 드롭:</strong> 화면을 좌우로 움직여 조준하고 손을 떼면(또는 클릭하면) 행성이 떨어집니다.</li>
+          <li><strong>합체 진화:</strong> 같은 행성끼리 부딪히면 더 크고 빛나는 다음 단계 행성으로 합체합니다!</li>
+          <li><strong>연속 콤보:</strong> 짧은 시간 안에 연속 합체하면 <strong>2x, 3x, 4x</strong> 콤보 보너스 점수를 얻습니다.</li>
+          <li><strong>슈퍼노바:</strong> 최종 단계 <strong>태양 킹 2개</strong>를 합치면 초신성 폭발(+2,500점)과 스킬 충전!</li>
+          <li><strong>스킬 활용:</strong> 점수를 쌓으면 🔄교체 · 📳흔들기 · 💣폭탄 스킬이 자동으로 충전됩니다.</li>
+          <li><strong>키보드 지원:</strong> <code>← / →</code> 이동 · <code>Space</code> 드롭 · <code>S</code> 교체 · <code>X</code> 흔들기 · <code>B</code> 폭탄 · <code>P</code> 정지</li>
+        </ul>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-primary" data-close="helpModal" type="button">좋아요, 플레이할게요!</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Install Guide Modal (for iOS Safari / browsers without native prompt) -->
+  <div id="installModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="installModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-brand-head">
+          <img src="./icon-192.png" alt="1GAME 아이콘" width="42" height="42" class="modal-app-icon">
+          <div>
+            <h2 id="installModalTitle">1GAME 간편 앱 설치</h2>
+            <p class="modal-sub">설치하면 앱 아이콘으로 바로 실행 &amp; 오프라인 플레이!</p>
+          </div>
+        </div>
+        <button class="modal-close" data-close="installModal" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div id="installModalBody" class="modal-body"></div>
+      <div class="modal-foot install-modal-foot">
+        <button id="copyUrlBtn" class="btn-secondary" type="button">🔗 주소 복사</button>
+        <button class="btn-primary" data-close="installModal" type="button">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./game.js"></script>
+</body>
+</html>
