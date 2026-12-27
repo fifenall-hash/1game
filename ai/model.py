@@ -14,8 +14,8 @@ from sim import FEAT_DIM
 class StarMergeValueNet(nn.Module):
     """
     Compact Residual MLP Value Network (~76K params).
-    Input:  92-dim board + next-orb feature vector.
-    Output: Scalar expected future discounted score (in units of score / 500.0).
+    Input:  92-dim board + upcoming-orb feature vector.
+    Output: Scalar expected future discounted score (in units of score / reward_scale).
     """
 
     def __init__(self, in_dim: int = FEAT_DIM, h1: int = 192, h2: int = 128):
@@ -27,20 +27,17 @@ class StarMergeValueNet(nn.Module):
         self.in_proj = nn.Linear(in_dim, h1)
         self.in_ln = nn.LayerNorm(h1)
 
-        # Residual block
         self.res1 = nn.Linear(h1, h1)
         self.res1_ln = nn.LayerNorm(h1)
         self.res2 = nn.Linear(h1, h1)
         self.res2_ln = nn.LayerNorm(h1)
 
-        # Compression & value head
         self.fc2 = nn.Linear(h1, h2)
         self.fc2_ln = nn.LayerNorm(h2)
         self.head = nn.Linear(h2, 1)
 
         self.act = nn.SiLU()
 
-        # Small final layer init for stable early TD bootstrapping
         nn.init.uniform_(self.head.weight, -0.02, 0.02)
         nn.init.zeros_(self.head.bias)
 
@@ -69,17 +66,19 @@ def export_weights_to_json(
     reward_scale: float = 1000.0,
     gamma: float = 0.94,
     death_penalty: float = 5.0,
+    skill_costs: dict | None = None,
 ) -> None:
     """Export trained PyTorch weights to a compact zero-dependency JSON for browser JS inference."""
     model.eval()
     payload = {
-        "format": "1game-star-merge-valuenet-v1",
+        "format": "1game-star-merge-valuenet-v2",
         "in_dim": model.in_dim,
         "h1": model.h1,
         "h2": model.h2,
         "reward_scale": reward_scale,
         "gamma": gamma,
         "death_penalty": death_penalty,
+        "skill_costs": skill_costs or {"swap": 0.26, "shake": 0.55, "bomb": 0.72},
         "meta": meta or {},
         "layers": {
             "in_proj": {"w": _round_list(model.in_proj.weight), "b": _round_list(model.in_proj.bias)},

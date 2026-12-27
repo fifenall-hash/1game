@@ -1,6 +1,9 @@
 /**
- * 1GAME Star Merge — Browser Deep Learning AI Engine
+ * 1GAME Star Merge — Browser Deep Learning AI Engine v2
  * Exact JS mirror of ai/physics.c + ai/model.py (StarMergeValueNet ResMLP).
+ * Supports:
+ *   - 2-Step Beam Lookahead (current orb + next orb)
+ *   - Full Strategic Skill Planning (Swap + Shake Left/Right + Top-5 Targeted Bomb)
  * Zero external dependencies; runs 100% offline inside the PWA.
  */
 (() => {
@@ -18,6 +21,7 @@
 
   const PLANET_R = [15, 20, 26, 32, 39, 47, 55, 64, 73, 83, 94];
   const PLANET_PTS = [2, 6, 14, 28, 52, 90, 150, 240, 380, 600, 1000];
+  const SPAWN_PRIOR = [0.3, 0.26, 0.22, 0.15, 0.07];
 
   function clamp(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
@@ -34,23 +38,13 @@
     for (let o = 0; o < outDim; o++) {
       const row = layer.w[o];
       const base = o * inDim;
-      for (let i = 0; i < inDim; i++) {
-        w[base + i] = row[i];
-      }
+      for (let i = 0; i < inDim; i++) w[base + i] = row[i];
     }
-    return {
-      outDim,
-      inDim,
-      w,
-      b: Float32Array.from(layer.b)
-    };
+    return { outDim, inDim, w, b: Float32Array.from(layer.b) };
   }
 
   function packLN(layer) {
-    return {
-      w: Float32Array.from(layer.w),
-      b: Float32Array.from(layer.b)
-    };
+    return { w: Float32Array.from(layer.w), b: Float32Array.from(layer.b) };
   }
 
   function linearForward(inp, layer, out) {
@@ -58,9 +52,7 @@
     for (let o = 0; o < outDim; o++) {
       let sum = b[o];
       const base = o * inDim;
-      for (let i = 0; i < inDim; i++) {
-        sum += w[base + i] * inp[i];
-      }
+      for (let i = 0; i < inDim; i++) sum += w[base + i] * inp[i];
       out[o] = sum;
     }
   }
@@ -84,7 +76,7 @@
     }
   }
 
-  // Exact mirror of ai/physics.c -> extract_features (92 dims)
+  // Exact mirror of ai/physics.c -> extract_features (92 dims, supports nextTier < 0 prior)
   function extractFeatures(orbs, nextTier, outFeat) {
     outFeat.fill(0);
     const count = orbs.length;
@@ -164,7 +156,13 @@
       }
 
       if (exposed[i] && t <= 4) exposedSmallMatches++;
-      if (exposed[i] && t === nextTier) nextMatchExposed = 1;
+      if (exposed[i]) {
+        if (nextTier >= 0) {
+          if (t === nextTier) nextMatchExposed = 1;
+        } else if (t < 5) {
+          nextMatchExposed += SPAWN_PRIOR[t];
+        }
+      }
 
       const c0 = clamp(Math.floor(((x - r - WALL) / innerW) * 8), 0, 7);
       const c1 = clamp(Math.floor(((x + r - WALL) / innerW) * 8), 0, 7);
@@ -180,6 +178,7 @@
       const tnorm = (t + 1) / NUM_TIERS;
       if (tnorm > gridMax[gy * 4 + gx]) gridMax[gy * 4 + gx] = tnorm;
     }
+    if (nextMatchExposed > 1) nextMatchExposed = 1;
 
     let sameNear = 0;
     let adjNear = 0;
@@ -249,7 +248,12 @@
     for (let i = 0; i < 8; i++) outFeat[idx++] = colTopTier[i];
     for (let i = 0; i < 16; i++) outFeat[idx++] = gridMax[i];
     for (let t = 0; t < NUM_TIERS; t++) outFeat[idx++] = clamp(tierCounts[t] / 6, 0, 1);
-    for (let t = 0; t < 5; t++) outFeat[idx++] = nextTier === t ? 1 : 0;
+
+    if (nextTier >= 0) {
+      for (let t = 0; t < 5; t++) outFeat[idx++] = nextTier === t ? 1 : 0;
+    } else {
+      for (let t = 0; t < 5; t++) outFeat[idx++] = SPAWN_PRIOR[t];
+    }
 
     outFeat[idx++] = clamp(sameNear / 6, 0, 1);
     outFeat[idx++] = clamp(adjNear / 10, 0, 1);
@@ -306,21 +310,7 @@
     outFeat[idx++] = clamp(dangerPressure, 0, 1.5);
   }
 
-  // Exact mirror of ai/physics.c -> simulate_drop
-  function simulateDrop(inOrbs, dropTier, dropX, maxFrames = 96) {
-    const orbs = inOrbs.map((o) => ({
-      x: o.x,
-      y: o.y,
-      vx: o.vx || 0,
-      vy: o.vy || 0,
-      tier: o.tier,
-      merged: false
-    }));
-
-    const dr = PLANET_R[dropTier];
-    const cx = clamp(dropX, WALL + dr + 2, BOARD_W - WALL - dr - 2);
-    orbs.push({ x: cx, y: DROP_Y, vx: 0, vy: 55, tier: dropTier, merged: false });
-
+  function settlePhysics(orbs, maxFrames = 84) {
     const dt = 1 / 60;
     const subDt = dt / SUBSTEPS;
 
@@ -457,7 +447,7 @@
           }
         }
         settleStreak = 0;
-      } else if (frame >= 20 && maxSpd2 < 225) {
+      } else if (frame >= 18 && maxSpd2 < 225) {
         settleStreak++;
         if (settleStreak >= 4) break;
       } else {
@@ -472,8 +462,112 @@
         break;
       }
     }
-
     return { orbs, reward: totalReward, gameOver };
+  }
+
+  function cloneOrbs(inOrbs) {
+    return inOrbs.map((o) => ({
+      x: o.x,
+      y: o.y,
+      vx: o.vx || 0,
+      vy: o.vy || 0,
+      tier: o.tier,
+      merged: false
+    }));
+  }
+
+  function simulateDrop(inOrbs, dropTier, dropX, maxFrames = 84) {
+    const orbs = cloneOrbs(inOrbs);
+    const dr = PLANET_R[dropTier];
+    const cx = clamp(dropX, WALL + dr + 2, BOARD_W - WALL - dr - 2);
+    orbs.push({ x: cx, y: DROP_Y, vx: 0, vy: 55, tier: dropTier, merged: false });
+    return settlePhysics(orbs, maxFrames);
+  }
+
+  function simulateShake(inOrbs, dir, maxFrames = 84) {
+    const orbs = cloneOrbs(inOrbs);
+    const fdir = dir >= 0 ? 1 : -1;
+    for (let i = 0; i < orbs.length; i++) {
+      const jitter = (((i * 37) % 11) - 5) * 8;
+      orbs[i].vx += fdir * 230 + jitter;
+      orbs[i].vy -= 245 + ((i * 23) % 7) * 14;
+    }
+    return settlePhysics(orbs, maxFrames);
+  }
+
+  function simulateBomb(inOrbs, targetIdx, maxFrames = 84) {
+    if (targetIdx < 0 || targetIdx >= inOrbs.length) {
+      return { orbs: cloneOrbs(inOrbs), reward: 0, gameOver: 0 };
+    }
+    const tx = inOrbs[targetIdx].x;
+    const ty = inOrbs[targetIdx].y;
+    const orbs = [];
+    for (let i = 0; i < inOrbs.length; i++) {
+      if (i === targetIdx) continue;
+      const o = { x: inOrbs[i].x, y: inOrbs[i].y, vx: inOrbs[i].vx || 0, vy: inOrbs[i].vy || 0, tier: inOrbs[i].tier, merged: false };
+      const dx = o.x - tx;
+      const dy = o.y - ty;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 150) {
+        const force = (1 - d / 150) * 260;
+        o.vx += (dx / d) * force;
+        o.vy += (dy / d) * force - 60;
+      }
+      orbs.push(o);
+    }
+    return settlePhysics(orbs, maxFrames);
+  }
+
+  function selectBombTargets(orbs, maxTargets = 5) {
+    const count = orbs.length;
+    if (count === 0) return [];
+    const scores = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      const ri = PLANET_R[orbs[i].tier];
+      const top = orbs[i].y - ri;
+      let p = ((BOARD_H - top) / BOARD_H) * 2.2;
+      if (top < DANGER_Y + 45) p += 3.0;
+
+      let buriedBy = 0;
+      for (let j = 0; j < count; j++) {
+        if (i === j) continue;
+        const rj = PLANET_R[orbs[j].tier];
+        if (orbs[j].y < orbs[i].y && Math.abs(orbs[j].x - orbs[i].x) < (ri + rj) * 0.8 && orbs[j].tier > orbs[i].tier) {
+          buriedBy += orbs[j].tier - orbs[i].tier;
+        }
+      }
+
+      let blockingPair = 0;
+      for (let j = 0; j < count && !blockingPair; j++) {
+        if (j === i || orbs[j].tier <= orbs[i].tier) continue;
+        for (let k = j + 1; k < count; k++) {
+          if (k === i || orbs[k].tier !== orbs[j].tier) continue;
+          const mx = 0.5 * (orbs[j].x + orbs[k].x);
+          const my = 0.5 * (orbs[j].y + orbs[k].y);
+          if (Math.hypot(orbs[i].x - mx, orbs[i].y - my) < PLANET_R[orbs[j].tier] + ri + 16) {
+            blockingPair = 1;
+            break;
+          }
+        }
+      }
+
+      p += buriedBy * 0.35 + blockingPair * 2.5 - orbs[i].tier * 0.14;
+      scores[i] = p;
+    }
+
+    const picked = [];
+    const used = new Uint8Array(count);
+    while (picked.length < maxTargets && picked.length < count) {
+      let best = -1;
+      for (let i = 0; i < count; i++) {
+        if (!used[i] && (best === -1 || scores[i] > scores[best])) best = i;
+      }
+      if (best === -1) break;
+      used[best] = 1;
+      picked.push(best);
+    }
+    return picked;
   }
 
   class StarMergeAI {
@@ -481,9 +575,10 @@
       this.ready = false;
       this.loading = false;
       this.meta = {};
-      this.rewardScale = 500;
-      this.gamma = 0.985;
-      this.deathPenalty = 2.5;
+      this.rewardScale = 1000;
+      this.gamma = 0.94;
+      this.deathPenalty = 5.0;
+      this.skillCosts = { swap: 0.26, shake: 0.55, bomb: 0.72 };
       this.layers = null;
 
       this.featBuf = new Float32Array(FEAT_DIM);
@@ -494,16 +589,17 @@
       this.outBuf = new Float32Array(1);
     }
 
-    async load(url = "./ai-weights.json") {
+    async load(url = "./ai-weights.json?v=3") {
       if (this.ready || this.loading) return this.ready;
       this.loading = true;
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        this.rewardScale = data.reward_scale || 500;
-        this.gamma = data.gamma || 0.985;
-        this.deathPenalty = data.death_penalty || 2.5;
+        this.rewardScale = data.reward_scale || 1000;
+        this.gamma = data.gamma || 0.94;
+        this.deathPenalty = data.death_penalty || 5.0;
+        if (data.skill_costs) this.skillCosts = data.skill_costs;
         this.meta = data.meta || {};
 
         const L = data.layers;
@@ -550,9 +646,7 @@
       linearForward(r1, L.res2, r2);
       layerNormInPlace(r2, L.res2_ln, false);
 
-      for (let i = 0; i < h1.length; i++) {
-        h1[i] = silu(h1[i] + r2[i]);
-      }
+      for (let i = 0; i < h1.length; i++) h1[i] = silu(h1[i] + r2[i]);
 
       linearForward(h1, L.fc2, h2);
       layerNormInPlace(h2, L.fc2_ln, true);
@@ -561,47 +655,166 @@
       return this.outBuf[0];
     }
 
-    /**
-     * Evaluate K candidate X positions using physics lookahead + Deep Value Network.
-     * Returns { bestX, bestQ, predictedFuturePts, candidates: [{ x, q, reward, gameOver }] }
-     */
-    chooseBestMove(orbs, currentTier, nextTier, numSlots = 19) {
-      const r = PLANET_R[currentTier];
+    _evalBoardValue(orbs, upcomingTier) {
+      if (!this.ready) return 0;
+      extractFeatures(orbs, upcomingTier, this.featBuf);
+      return this.predictValue(this.featBuf);
+    }
+
+    _evaluateDropsWith2Step(orbs, dropTier, nextTier, numSlots, beamK, lookaheadSlots) {
+      const r = PLANET_R[dropTier];
       const lo = WALL + r + 2;
       const hi = BOARD_W - WALL - r - 2;
       const candidates = [];
 
-      let bestIdx = 0;
-      let bestQ = -Infinity;
-
       for (let k = 0; k < numSlots; k++) {
         const x = numSlots === 1 ? (lo + hi) * 0.5 : lo + ((hi - lo) * k) / (numSlots - 1);
-        const sim = simulateDrop(orbs, currentTier, x, 92);
+        const sim = simulateDrop(orbs, dropTier, x, 82);
+        const v1 = sim.gameOver ? 0 : this._evalBoardValue(sim.orbs, nextTier);
+        const q1 = sim.reward / this.rewardScale + this.gamma * (1 - sim.gameOver) * v1 - sim.gameOver * this.deathPenalty;
+        candidates.push({ x, q: q1, q1, reward: sim.reward, value: v1, gameOver: sim.gameOver, afterOrbs: sim.orbs });
+      }
 
-        let v = 0;
-        if (this.ready && !sim.gameOver) {
-          extractFeatures(sim.orbs, nextTier, this.featBuf);
-          v = this.predictValue(this.featBuf);
-        }
+      // 2-Step Beam Lookahead on top beamK candidates using nextTier!
+      if (beamK > 0 && lookaheadSlots > 0) {
+        const ranked = candidates.map((c, idx) => ({ idx, q1: c.q1 })).sort((a, b) => b.q1 - a.q1);
+        const topSet = new Set(ranked.slice(0, Math.min(beamK, candidates.length)).map((e) => e.idx));
 
-        const q = sim.reward / this.rewardScale + this.gamma * (1 - sim.gameOver) * v - sim.gameOver * this.deathPenalty;
-        candidates.push({ x, q, reward: sim.reward, value: v, gameOver: sim.gameOver });
+        const r2 = PLANET_R[nextTier];
+        const lo2 = WALL + r2 + 2;
+        const hi2 = BOARD_W - WALL - r2 - 2;
 
-        if (q > bestQ) {
-          bestQ = q;
-          bestIdx = k;
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[i];
+          if (!topSet.has(i)) {
+            c.q = c.q1 - 0.12;
+            continue;
+          }
+          if (c.gameOver) continue;
+
+          let bestInner = -Infinity;
+          for (let j = 0; j < lookaheadSlots; j++) {
+            const x2 = lookaheadSlots === 1 ? (lo2 + hi2) * 0.5 : lo2 + ((hi2 - lo2) * j) / (lookaheadSlots - 1);
+            const sim2 = simulateDrop(c.afterOrbs, nextTier, x2, 72);
+            const v2 = sim2.gameOver ? 0 : this._evalBoardValue(sim2.orbs, -1);
+            const q2 = sim2.reward / this.rewardScale + this.gamma * (1 - sim2.gameOver) * v2 - sim2.gameOver * this.deathPenalty;
+            if (q2 > bestInner) bestInner = q2;
+          }
+          c.q = c.reward / this.rewardScale + this.gamma * bestInner;
+          c.value = bestInner;
         }
       }
 
-      const best = candidates[bestIdx];
-      return {
-        bestX: best.x,
-        bestQ: best.q,
-        predictedFuturePts: Math.max(0, Math.round(best.value * this.rewardScale + best.reward)),
-        immediateReward: best.reward,
-        dangerMove: best.gameOver === 1,
-        candidates
+      let bestIdx = 0;
+      for (let i = 1; i < candidates.length; i++) {
+        if (candidates[i].q > candidates[bestIdx].q) bestIdx = i;
+      }
+      return { candidates, bestIdx };
+    }
+
+    /**
+     * Full 2-Step Lookahead + Skill Action Planner (Drop / Swap+Drop / Shake / Targeted Bomb).
+     */
+    chooseBestAction(orbs, currentTier, nextTier, opts = {}) {
+      const numSlots = opts.numSlots || 17;
+      const beamK = opts.beamK != null ? opts.beamK : 4;
+      const lookaheadSlots = opts.lookaheadSlots != null ? opts.lookaheadSlots : 9;
+      const skills = opts.skills || { swap: 0, shake: 0, bomb: 0 };
+      const allowSkills = opts.allowSkills !== false;
+      const lastWasSkill = !!opts.lastWasSkill;
+
+      // 1. Evaluate normal drops with 2-step lookahead
+      const dropRes = this._evaluateDropsWith2Step(orbs, currentTier, nextTier, numSlots, beamK, lookaheadSlots);
+      const bestDrop = dropRes.candidates[dropRes.bestIdx];
+      const allDropsFatal = dropRes.candidates.every((c) => c.gameOver === 1);
+
+      let chosen = {
+        action: "drop",
+        bestX: bestDrop.x,
+        bestQ: bestDrop.q,
+        predictedFuturePts: Math.max(0, Math.round(bestDrop.q * this.rewardScale)),
+        immediateReward: bestDrop.reward,
+        dangerMove: bestDrop.gameOver === 1,
+        shakeDir: 1,
+        bombTargetIdx: -1,
+        bombTargetOrb: null,
+        candidates: dropRes.candidates
       };
+
+      if (!allowSkills) return chosen;
+
+      // 2. Evaluate Swap + Drop (with 2-step lookahead on top 2)
+      if (skills.swap > 0 && currentTier !== nextTier) {
+        const swapRes = this._evaluateDropsWith2Step(orbs, nextTier, currentTier, 11, 2, 7);
+        const bestSwap = swapRes.candidates[swapRes.bestIdx];
+        const swapCost = this.skillCosts.swap * (skills.swap >= 5 ? 0.5 : 1.0);
+        const netQ = bestSwap.q - swapCost;
+        if (netQ > chosen.bestQ) {
+          chosen = {
+            ...chosen,
+            action: "swap_drop",
+            bestX: bestSwap.x,
+            bestQ: netQ,
+            predictedFuturePts: Math.max(0, Math.round(bestSwap.q * this.rewardScale)),
+            immediateReward: bestSwap.reward,
+            dangerMove: bestSwap.gameOver === 1,
+            candidates: swapRes.candidates
+          };
+        }
+      }
+
+      // 3. Evaluate Shake & Targeted Bomb (prevent back-to-back skill spam unless all drops fatal)
+      if ((!lastWasSkill || allDropsFatal) && orbs.length >= 4) {
+        if (skills.shake > 0) {
+          let shakeCost = this.skillCosts.shake * (skills.shake >= 4 ? 0.5 : 1.0);
+          if (allDropsFatal) shakeCost *= 0.25;
+          for (const dir of [-1, 1]) {
+            const sim = simulateShake(orbs, dir, 82);
+            const v = sim.gameOver ? 0 : this._evalBoardValue(sim.orbs, currentTier);
+            const rawQ = sim.reward / this.rewardScale + this.gamma * (1 - sim.gameOver) * v - sim.gameOver * this.deathPenalty;
+            const netQ = rawQ - shakeCost;
+            if (netQ > chosen.bestQ) {
+              chosen = {
+                ...chosen,
+                action: "shake",
+                shakeDir: dir,
+                bestQ: netQ,
+                predictedFuturePts: Math.max(0, Math.round(rawQ * this.rewardScale)),
+                immediateReward: sim.reward,
+                dangerMove: sim.gameOver === 1,
+                bombTargetIdx: -1,
+                bombTargetOrb: null
+              };
+            }
+          }
+        }
+
+        if (skills.bomb > 0) {
+          let bombCost = this.skillCosts.bomb * (skills.bomb >= 4 ? 0.5 : 1.0);
+          if (allDropsFatal) bombCost *= 0.25;
+          const targets = selectBombTargets(orbs, 5);
+          for (const tidx of targets) {
+            const sim = simulateBomb(orbs, tidx, 82);
+            const v = sim.gameOver ? 0 : this._evalBoardValue(sim.orbs, currentTier);
+            const rawQ = sim.reward / this.rewardScale + this.gamma * (1 - sim.gameOver) * v - sim.gameOver * this.deathPenalty;
+            const netQ = rawQ - bombCost;
+            if (netQ > chosen.bestQ) {
+              chosen = {
+                ...chosen,
+                action: "bomb",
+                bombTargetIdx: tidx,
+                bombTargetOrb: orbs[tidx],
+                bestQ: netQ,
+                predictedFuturePts: Math.max(0, Math.round(rawQ * this.rewardScale)),
+                immediateReward: sim.reward,
+                dangerMove: sim.gameOver === 1
+              };
+            }
+          }
+        }
+      }
+
+      return chosen;
     }
   }
 

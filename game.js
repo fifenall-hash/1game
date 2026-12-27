@@ -538,6 +538,7 @@
       this.aiWaitTimer = 0;
       this.aiHintCooldown = 0;
       this.aiPlanPending = true;
+      this.aiLastWasSkill = false;
 
       // Persistent state
       this.bestScores = {
@@ -670,6 +671,7 @@
       this.aiTargetX = null;
       this.aiWaitTimer = 0;
       this.aiPlanPending = true;
+      this.aiLastWasSkill = false;
 
       this.updateHUD();
       this.drawNextPreview();
@@ -958,16 +960,17 @@
       this.aiTargetX = null;
       this.aiWaitTimer = 0;
       this.aiPlanPending = true;
+      this.aiLastWasSkill = false;
       this.drawNextPreview();
       this.updateHUD();
     }
 
     async initAI() {
       if (!this.ai || !this.aiStatusText) return;
-      const ok = await this.ai.load("./ai-weights.json?v=2");
+      const ok = await this.ai.load("./ai-weights.json?v=3");
       if (ok) {
         const ep = this.ai.meta && this.ai.meta.episodes ? `${this.ai.meta.episodes}판 학습` : "학습 완료";
-        this.aiStatusText.textContent = `🧠 DL 가치망 준비 (${ep})`;
+        this.aiStatusText.textContent = `🧠 2수+스킬 DL 준비 (${ep})`;
       } else {
         this.aiStatusText.textContent = "🧠 물리 룩어헤드 AI 대기";
       }
@@ -977,13 +980,17 @@
       if (!this.aiStatusText) return;
       if (this.aiEval) {
         const prefix = this.aiAuto ? "🤖 자동" : this.aiHint ? "💡 추천" : "🧠 AI";
+        const actTag =
+          this.aiEval.action === "swap_drop" ? " 🔄교체" :
+          this.aiEval.action === "shake" ? " 📳흔들기" :
+          this.aiEval.action === "bomb" ? " 💣폭탄" : "";
         const warn = this.aiEval.dangerMove ? " ⚠️위험" : "";
-        this.aiStatusText.textContent = `${prefix} · 예측 +${this.aiEval.predictedFuturePts.toLocaleString()}점${warn}`;
+        this.aiStatusText.textContent = `${prefix}${actTag} · 예측 +${this.aiEval.predictedFuturePts.toLocaleString()}점${warn}`;
         return;
       }
       if (this.ai && this.ai.ready) {
         const ep = this.ai.meta && this.ai.meta.episodes ? `${this.ai.meta.episodes}판 학습` : "학습 완료";
-        this.aiStatusText.textContent = `🧠 DL 가치망 준비 (${ep})`;
+        this.aiStatusText.textContent = `🧠 2수+스킬 DL 준비 (${ep})`;
       }
     }
 
@@ -992,7 +999,6 @@
         return;
       }
 
-      // Compute board settling speed
       let maxSpd = 0;
       for (const o of this.orbs) {
         const s = Math.hypot(o.vx, o.vy);
@@ -1000,19 +1006,26 @@
       }
       const boardCalm = maxSpd < 145;
 
-      // Hint mode: compute once board settles after each drop
+      // Hint mode: full 2-step lookahead + skill advice once board settles
       if (this.aiHint && !this.aiAuto) {
         this.aiHintCooldown = Math.max(0, this.aiHintCooldown - dt);
         if (this.aiPlanPending && this.dropCooldown <= 0.05 && (boardCalm || this.aiHintCooldown <= 0)) {
-          this.aiEval = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
+          this.aiEval = this.ai.chooseBestAction(this.orbs, this.currentTier, this.nextTier, {
+            numSlots: 17,
+            beamK: 4,
+            lookaheadSlots: 9,
+            skills: this.skills,
+            allowSkills: true,
+            lastWasSkill: this.aiLastWasSkill
+          });
           this.aiPlanPending = false;
-          this.aiHintCooldown = 0.5;
+          this.aiHintCooldown = 0.55;
           this.updateAIStatusText();
         }
         return;
       }
 
-      // Auto-play mode
+      // Auto-play mode (2-Step Lookahead + Swap / Shake / Targeted Bomb!)
       if (this.aiAuto) {
         if (this.dropCooldown > 0) return;
 
@@ -1020,24 +1033,44 @@
           this.aiWaitTimer += dt;
           if (!boardCalm && this.aiWaitTimer < 0.72) return;
 
-          let plan = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
-
-          // Smart Swap check when available and tiers differ
-          if (this.skills.swap > 0 && this.currentTier !== this.nextTier) {
-            const swapPlan = this.ai.chooseBestMove(this.orbs, this.nextTier, this.currentTier, 13);
-            if ((plan.dangerMove && !swapPlan.dangerMove) || swapPlan.bestQ > plan.bestQ + 0.55) {
-              this.useSwap();
-              plan = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
-            }
-          }
-
+          const plan = this.ai.chooseBestAction(this.orbs, this.currentTier, this.nextTier, {
+            numSlots: 17,
+            beamK: 4,
+            lookaheadSlots: 9,
+            skills: this.skills,
+            allowSkills: true,
+            lastWasSkill: this.aiLastWasSkill
+          });
           this.aiEval = plan;
-          this.aiTargetX = plan.bestX;
           this.aiPlanPending = false;
           this.updateAIStatusText();
+
+          if (plan.action === "shake" && this.skills.shake > 0) {
+            this.aiLastWasSkill = true;
+            this.useShake(plan.shakeDir);
+            this.showToast("🤖 AI가 📳 흔들기 스킬을 사용했어요!");
+            this.dropCooldown = 0.55;
+            this.aiWaitTimer = 0;
+            return;
+          }
+
+          if (plan.action === "bomb" && this.skills.bomb > 0 && plan.bombTargetIdx >= 0 && plan.bombTargetIdx < this.orbs.length) {
+            this.aiLastWasSkill = true;
+            this.detonateOrbAtIndex(plan.bombTargetIdx);
+            this.showToast("🤖 AI가 💣 폭탄으로 방해 행성을 제거했어요!");
+            this.dropCooldown = 0.5;
+            this.aiWaitTimer = 0;
+            return;
+          }
+
+          if (plan.action === "swap_drop" && this.skills.swap > 0) {
+            this.useSwap();
+          }
+
+          this.aiLastWasSkill = false;
+          this.aiTargetX = plan.bestX;
         }
 
-        // Smooth glide to AI target X, then drop
         const diff = this.aiTargetX - this.aimX;
         const maxStep = 640 * dt;
         if (Math.abs(diff) <= maxStep + 1.5) {
@@ -1067,16 +1100,17 @@
       this.showToast("🔄 현재 행성과 다음 행성을 교체했어요!");
     }
 
-    useShake() {
+    useShake(forcedDir = null) {
       if (this.skills.shake <= 0 || this.paused || this.gameOver || this.orbs.length === 0) return;
       this.skills.shake--;
       this.sound.playShake();
       this.vibrate([25, 25, 35]);
 
-      const dir = Math.random() < 0.5 ? -1 : 1;
-      for (const orb of this.orbs) {
-        orb.vx += dir * (160 + Math.random() * 140) + (Math.random() - 0.5) * 90;
-        orb.vy -= 180 + Math.random() * 140;
+      const dir = forcedDir !== null ? (forcedDir >= 0 ? 1 : -1) : (Math.random() < 0.5 ? -1 : 1);
+      for (let i = 0; i < this.orbs.length; i++) {
+        const orb = this.orbs[i];
+        orb.vx += dir * (200 + Math.random() * 80) + (Math.random() - 0.5) * 70;
+        orb.vy -= 210 + Math.random() * 110;
         orb.angVel += (Math.random() - 0.5) * 8;
       }
 
@@ -1086,6 +1120,7 @@
       setTimeout(() => this.boardFrame.classList.remove("shaking"), 460);
 
       this.screenShake = 8;
+      this.aiPlanPending = true;
       this.updateHUD();
     }
 
@@ -1118,7 +1153,11 @@
         }
       }
       if (targetIdx === -1) return;
+      this.detonateOrbAtIndex(targetIdx);
+    }
 
+    detonateOrbAtIndex(targetIdx) {
+      if (targetIdx < 0 || targetIdx >= this.orbs.length) return;
       const target = this.orbs.splice(targetIdx, 1)[0];
       this.skills.bomb = Math.max(0, this.skills.bomb - 1);
       this.setBombMode(false);
@@ -1130,7 +1169,6 @@
       this.floatTexts.push({ x: target.x, y: target.y, text: "💥 POP!", color: "#f9a8d4", life: 0.9, maxLife: 0.9, scale: 1.15 });
       this.screenShake = 9;
 
-      // Subtle blast push to neighboring orbs
       for (const o of this.orbs) {
         const dx = o.x - target.x;
         const dy = o.y - target.y;
@@ -1141,6 +1179,7 @@
           o.vy += (dy / d) * force - 60;
         }
       }
+      this.aiPlanPending = true;
       this.updateHUD();
     }
 
@@ -1716,13 +1755,14 @@
           time: this.clock
         });
 
-        // Target ring in Bomb mode
-        if (this.bombMode) {
+        // Target ring in Bomb mode OR when AI Hint recommends bombing a specific orb
+        const isAiBombHint = this.aiHint && !this.aiAuto && this.aiEval && this.aiEval.action === "bomb" && this.aiEval.bombTargetOrb === o;
+        if (this.bombMode || isAiBombHint) {
           ctx.save();
           ctx.beginPath();
-          ctx.arc(o.x, o.y, o.r + 3, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(244, 114, 182, ${0.55 + 0.35 * Math.sin(this.clock * 8)})`;
-          ctx.lineWidth = 2;
+          ctx.arc(o.x, o.y, o.r + 4, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(244, 114, 182, ${0.65 + 0.35 * Math.sin(this.clock * 9)})`;
+          ctx.lineWidth = isAiBombHint ? 3 : 2;
           ctx.setLineDash([5, 4]);
           ctx.stroke();
           ctx.restore();
