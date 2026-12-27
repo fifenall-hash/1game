@@ -964,7 +964,7 @@
 
     async initAI() {
       if (!this.ai || !this.aiStatusText) return;
-      const ok = await this.ai.load("./ai-weights.json");
+      const ok = await this.ai.load("./ai-weights.json?v=2");
       if (ok) {
         const ep = this.ai.meta && this.ai.meta.episodes ? `${this.ai.meta.episodes}판 학습` : "학습 완료";
         this.aiStatusText.textContent = `🧠 DL 가치망 준비 (${ep})`;
@@ -1801,10 +1801,13 @@
     }
 
     init() {
-      // Register Service Worker
+      // Register Service Worker & check for updates immediately
       if ("serviceWorker" in navigator) {
         window.addEventListener("load", () => {
-          navigator.serviceWorker.register("./sw.js").catch(() => {});
+          navigator.serviceWorker
+            .register("./sw.js")
+            .then((reg) => reg.update().catch(() => {}))
+            .catch(() => {});
         });
       }
 

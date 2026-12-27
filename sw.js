@@ -1,11 +1,11 @@
-const CACHE_NAME = "1game-star-merge-v2";
+const CACHE_NAME = "1game-star-merge-v3";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./ai-engine.js",
-  "./ai-weights.json",
-  "./game.js",
+  "./styles.css?v=2",
+  "./ai-engine.js?v=2",
+  "./ai-weights.json?v=2",
+  "./game.js?v=2",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png",
