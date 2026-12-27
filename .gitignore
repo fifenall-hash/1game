@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+ai/physics.dll
+ai/physics.so
+ai/checkpoints/
+*.pt
+.venv/

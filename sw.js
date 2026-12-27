@@ -1,8 +1,10 @@
-const CACHE_NAME = "1game-star-merge-v1";
+const CACHE_NAME = "1game-star-merge-v2";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
+  "./ai-engine.js",
+  "./ai-weights.json",
   "./game.js",
   "./manifest.json",
   "./icon-192.png",
@@ -39,15 +41,19 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (request.mode === "navigate") {
+  const isCodeAsset = /\.(html|css|js|json)$/i.test(url.pathname);
+  if (request.mode === "navigate" || isCodeAsset) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", clone));
+          if (response && response.status === 200 && response.type === "basic") {
+            const clone = response.clone();
+            const key = request.mode === "navigate" ? "./index.html" : request;
+            caches.open(CACHE_NAME).then((cache) => cache.put(key, clone));
+          }
           return response;
         })
-        .catch(() => caches.match("./index.html"))
+        .catch(() => caches.match(request.mode === "navigate" ? "./index.html" : request))
     );
     return;
   }

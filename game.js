@@ -525,6 +525,19 @@
       this.soundBtn = document.getElementById("soundBtn");
       this.evoTrack = document.getElementById("evoTrack");
       this.evoProgress = document.getElementById("evoProgress");
+      this.aiAutoBtn = document.getElementById("aiAutoBtn");
+      this.aiHintBtn = document.getElementById("aiHintBtn");
+      this.aiStatusText = document.getElementById("aiStatusText");
+
+      // Deep Learning AI state
+      this.ai = window.StarMergeAI ? new window.StarMergeAI() : null;
+      this.aiAuto = false;
+      this.aiHint = false;
+      this.aiEval = null;
+      this.aiTargetX = null;
+      this.aiWaitTimer = 0;
+      this.aiHintCooldown = 0;
+      this.aiPlanPending = true;
 
       // Persistent state
       this.bestScores = {
@@ -574,6 +587,7 @@
       this.buildEvolutionStrip();
       this.bindEvents();
       this.updateSoundButton();
+      this.initAI();
       this.setMode(this.mode, false);
 
       requestAnimationFrame((t) => this.loop(t));
@@ -652,6 +666,10 @@
       this.comboBadge.classList.add("hidden");
       this.dangerBanner.classList.add("hidden");
       this.boardFrame.classList.remove("danger-mode");
+      this.aiEval = null;
+      this.aiTargetX = null;
+      this.aiWaitTimer = 0;
+      this.aiPlanPending = true;
 
       this.updateHUD();
       this.drawNextPreview();
@@ -841,6 +859,38 @@
         this.updateSoundButton();
       });
 
+      if (this.aiAutoBtn) {
+        this.aiAutoBtn.addEventListener("click", () => {
+          this.sound.ensure();
+          this.sound.playClick();
+          this.aiAuto = !this.aiAuto;
+          this.aiAutoBtn.classList.toggle("active", this.aiAuto);
+          this.aiTargetX = null;
+          this.aiPlanPending = true;
+          this.aiWaitTimer = 0;
+          if (this.aiAuto) {
+            this.showToast("🤖 딥러닝 AI 자동 플레이 시작!");
+            if (this.gameOver) this.resetGame();
+          } else {
+            this.showToast("🎮 수동 조작으로 전환했어요.");
+          }
+          this.updateAIStatusText();
+        });
+      }
+
+      if (this.aiHintBtn) {
+        this.aiHintBtn.addEventListener("click", () => {
+          this.sound.ensure();
+          this.sound.playClick();
+          this.aiHint = !this.aiHint;
+          this.aiHintBtn.classList.toggle("active", this.aiHint);
+          this.aiPlanPending = true;
+          this.aiHintCooldown = 0;
+          if (!this.aiHint && !this.aiAuto) this.aiEval = null;
+          this.updateAIStatusText();
+        });
+      }
+
       // Modals
       const helpModal = document.getElementById("helpModal");
       document.getElementById("helpBtn").addEventListener("click", () => {
@@ -904,8 +954,101 @@
       this.currentTier = this.nextTier;
       this.nextTier = this.pickSpawnTier();
       this.clampAimX();
+      this.aiEval = null;
+      this.aiTargetX = null;
+      this.aiWaitTimer = 0;
+      this.aiPlanPending = true;
       this.drawNextPreview();
       this.updateHUD();
+    }
+
+    async initAI() {
+      if (!this.ai || !this.aiStatusText) return;
+      const ok = await this.ai.load("./ai-weights.json");
+      if (ok) {
+        const ep = this.ai.meta && this.ai.meta.episodes ? `${this.ai.meta.episodes}판 학습` : "학습 완료";
+        this.aiStatusText.textContent = `🧠 DL 가치망 준비 (${ep})`;
+      } else {
+        this.aiStatusText.textContent = "🧠 물리 룩어헤드 AI 대기";
+      }
+    }
+
+    updateAIStatusText() {
+      if (!this.aiStatusText) return;
+      if (this.aiEval) {
+        const prefix = this.aiAuto ? "🤖 자동" : this.aiHint ? "💡 추천" : "🧠 AI";
+        const warn = this.aiEval.dangerMove ? " ⚠️위험" : "";
+        this.aiStatusText.textContent = `${prefix} · 예측 +${this.aiEval.predictedFuturePts.toLocaleString()}점${warn}`;
+        return;
+      }
+      if (this.ai && this.ai.ready) {
+        const ep = this.ai.meta && this.ai.meta.episodes ? `${this.ai.meta.episodes}판 학습` : "학습 완료";
+        this.aiStatusText.textContent = `🧠 DL 가치망 준비 (${ep})`;
+      }
+    }
+
+    stepAI(dt) {
+      if (!this.ai || (!this.aiAuto && !this.aiHint) || this.paused || this.gameOver || this.bombMode) {
+        return;
+      }
+
+      // Compute board settling speed
+      let maxSpd = 0;
+      for (const o of this.orbs) {
+        const s = Math.hypot(o.vx, o.vy);
+        if (s > maxSpd) maxSpd = s;
+      }
+      const boardCalm = maxSpd < 145;
+
+      // Hint mode: compute once board settles after each drop
+      if (this.aiHint && !this.aiAuto) {
+        this.aiHintCooldown = Math.max(0, this.aiHintCooldown - dt);
+        if (this.aiPlanPending && this.dropCooldown <= 0.05 && (boardCalm || this.aiHintCooldown <= 0)) {
+          this.aiEval = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
+          this.aiPlanPending = false;
+          this.aiHintCooldown = 0.5;
+          this.updateAIStatusText();
+        }
+        return;
+      }
+
+      // Auto-play mode
+      if (this.aiAuto) {
+        if (this.dropCooldown > 0) return;
+
+        if (this.aiTargetX === null) {
+          this.aiWaitTimer += dt;
+          if (!boardCalm && this.aiWaitTimer < 0.72) return;
+
+          let plan = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
+
+          // Smart Swap check when available and tiers differ
+          if (this.skills.swap > 0 && this.currentTier !== this.nextTier) {
+            const swapPlan = this.ai.chooseBestMove(this.orbs, this.nextTier, this.currentTier, 13);
+            if ((plan.dangerMove && !swapPlan.dangerMove) || swapPlan.bestQ > plan.bestQ + 0.55) {
+              this.useSwap();
+              plan = this.ai.chooseBestMove(this.orbs, this.currentTier, this.nextTier, 19);
+            }
+          }
+
+          this.aiEval = plan;
+          this.aiTargetX = plan.bestX;
+          this.aiPlanPending = false;
+          this.updateAIStatusText();
+        }
+
+        // Smooth glide to AI target X, then drop
+        const diff = this.aiTargetX - this.aimX;
+        const maxStep = 640 * dt;
+        if (Math.abs(diff) <= maxStep + 1.5) {
+          this.aimX = this.aiTargetX;
+          this.clampAimX();
+          this.dropCurrentOrb();
+        } else {
+          this.aimX += Math.sign(diff) * maxStep;
+          this.clampAimX();
+        }
+      }
     }
 
     useSwap() {
@@ -915,6 +1058,9 @@
       this.currentTier = this.nextTier;
       this.nextTier = tmp;
       this.clampAimX();
+      this.aiEval = null;
+      this.aiTargetX = null;
+      this.aiPlanPending = true;
       this.sound.playClick();
       this.drawNextPreview();
       this.updateHUD();
@@ -1460,6 +1606,51 @@
         ctx.fillRect(WALL, DANGER_Y - 3, (BOARD_W - WALL * 2) * dangerRatio, 3);
       }
 
+      // Deep Learning AI Value Heatmap & Recommended Drop Marker
+      if ((this.aiAuto || this.aiHint) && this.aiEval && !this.gameOver && !this.bombMode) {
+        const cands = this.aiEval.candidates;
+        let minQ = Infinity;
+        let maxQ = -Infinity;
+        for (const c of cands) {
+          if (c.q < minQ) minQ = c.q;
+          if (c.q > maxQ) maxQ = c.q;
+        }
+        const span = Math.max(0.05, maxQ - minQ);
+        const segW = (BOARD_W - WALL * 2) / cands.length;
+
+        for (let i = 0; i < cands.length; i++) {
+          const c = cands[i];
+          const norm = Math.max(0, Math.min(1, (c.q - minQ) / span));
+          const hue = c.gameOver ? 350 : Math.round(10 + norm * 165); // red -> gold -> cyan-green
+          ctx.fillStyle = `hsla(${hue}, 92%, 58%, ${0.32 + norm * 0.55})`;
+          const bx = c.x - segW * 0.45;
+          const bh = 3 + norm * 6;
+          ctx.fillRect(bx, WALL + 3, segW * 0.9, bh);
+        }
+
+        // Recommended Best X marker
+        const bx = this.aiEval.bestX;
+        const pulse = 0.7 + 0.3 * Math.sin(this.clock * 8);
+        ctx.save();
+        ctx.strokeStyle = `rgba(56, 189, 248, ${pulse})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(bx, WALL + 12);
+        ctx.lineTo(bx, DANGER_Y - 4);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.moveTo(bx, WALL + 16);
+        ctx.lineTo(bx - 6, WALL + 7);
+        ctx.lineTo(bx + 6, WALL + 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Aim Laser Guide & Held Orb
       if (!this.gameOver && !this.bombMode) {
         const cur = PLANETS[this.currentTier];
@@ -1578,6 +1769,7 @@
 
       if (!this.paused && !this.gameOver) {
         this.stepPhysics(dt);
+        this.stepAI(dt);
       }
       this.render();
       requestAnimationFrame((t) => this.loop(t));

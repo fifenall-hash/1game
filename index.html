@@ -96,6 +96,19 @@
       </div>
     </section>
 
+    <!-- AI Control Strip -->
+    <section class="ai-bar" aria-label="딥러닝 AI 컨트롤">
+      <div class="ai-bar-left">
+        <button id="aiAutoBtn" class="ai-pill" type="button" title="딥러닝 AI가 직접 플레이합니다">
+          <span>🤖 AI 자동</span>
+        </button>
+        <button id="aiHintBtn" class="ai-pill" type="button" title="AI가 추천하는 최적 낙하 위치와 히트맵을 표시합니다">
+          <span>💡 AI 힌트</span>
+        </button>
+      </div>
+      <div id="aiStatusText" class="ai-status">🧠 Deep Value Net 준비 중...</div>
+    </section>
+
     <!-- Main Game Stage -->
     <main class="stage-area">
       <div id="boardFrame" class="board-frame">
@@ -246,6 +259,7 @@
     </div>
   </div>
 
+  <script src="./ai-engine.js"></script>
   <script src="./game.js"></script>
 </body>
 </html>
